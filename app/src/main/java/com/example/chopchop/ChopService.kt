@@ -16,26 +16,19 @@ import android.os.IBinder
 import android.os.SystemClock
 import kotlin.math.abs
 
-/**
- * Detects a "chop chop": a quick burst of strong to-and-fro strokes along one axis
- * (out, back, out, back), followed by stillness. Anything else is ignored:
- *  - single jerks or lifting the phone (not enough alternating strokes)
- *  - walking / running / long shaking (too many strokes, or never goes quiet)
- *  - motion spread over several axes (not a straight chop)
- */
 class ChopService : Service(), SensorEventListener {
 
     companion object {
         @Volatile var running = false
 
         // Tune these if chops are missed or trigger too easily.
-        private const val PEAK_THRESHOLD = 10f     // m/s^2 per stroke. Higher = harder chop needed
+        private const val PEAK_THRESHOLD = 8f      // m/s^2 per stroke. Higher = harder chop needed
         private const val MIN_PEAK_GAP_MS = 70L    // ignore sensor ringing right after a stroke
         private const val END_QUIET_MS = 400L      // stillness that ends a gesture
         private const val MAX_GESTURE_MS = 1800L   // longer than this = shaking, not a chop chop
-        private const val MIN_STROKES = 4          // out, back, out, back
-        private const val MAX_STROKES = 6          // more than this = shaking / running
-        private const val AXIS_SHARE = 0.7f        // share of strokes that must be on one axis
+        private const val MIN_STROKES = 3          // minimum back-and-forth strokes
+        private const val MAX_STROKES = 14         // more than this = shaking / running
+        private const val AXIS_SHARE = 0.5f        // share of strokes that must be on one axis
         private const val COOLDOWN_MS = 800L       // pause after toggling
     }
 
@@ -46,10 +39,9 @@ class ChopService : Service(), SensorEventListener {
 
     private val gravity = FloatArray(3)
 
-    // Current gesture state
     private var active = false
-    private var needQuiet = false                   // set after a rejected gesture
-    private val strokes = IntArray(3)               // alternating strokes counted per axis
+    private var needQuiet = false
+    private val strokes = IntArray(3)
     private val lastSign = IntArray(3)
     private val lastStrokeAt = LongArray(3)
     private var gestureStart = 0L
@@ -85,7 +77,6 @@ class ChopService : Service(), SensorEventListener {
         cameraManager.registerTorchCallback(torchCallback, null)
 
         sensorManager = getSystemService(SensorManager::class.java)
-        // Wake-up accelerometer keeps delivering events with the screen off.
         val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME)
@@ -94,21 +85,19 @@ class ChopService : Service(), SensorEventListener {
     override fun onSensorChanged(e: SensorEvent) {
         val now = SystemClock.elapsedRealtime()
 
-        // Remove gravity with a low-pass filter, leaving only sudden motion.
         val a = 0.9f
         for (i in 0..2) {
             gravity[i] = a * gravity[i] + (1 - a) * e.values[i]
             val lin = e.values[i] - gravity[i]
             if (abs(lin) < PEAK_THRESHOLD) continue
 
-            if (needQuiet) {            // still shaking after a rejected gesture: keep waiting
+            if (needQuiet) {
                 lastAnyStroke = now
                 continue
             }
             if (!active) startGesture(now)
 
             val sign = if (lin > 0) 1 else -1
-            // Count a stroke only when the direction flips (to and fro), not repeated samples.
             if (sign != lastSign[i] && (lastSign[i] == 0 || now - lastStrokeAt[i] >= MIN_PEAK_GAP_MS)) {
                 strokes[i]++
                 lastSign[i] = sign
@@ -121,9 +110,7 @@ class ChopService : Service(), SensorEventListener {
 
         if (active) {
             when {
-                // Went on too long: this is shaking or running, so ignore until it calms down.
                 now - gestureStart > MAX_GESTURE_MS -> { active = false; needQuiet = true; lastAnyStroke = now }
-                // Motion has stopped: judge what we just saw.
                 now - lastAnyStroke > END_QUIET_MS -> { active = false; evaluate(now) }
             }
         }
